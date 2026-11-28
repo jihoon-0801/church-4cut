@@ -23,13 +23,16 @@ p{margin:0;color:var(--sub);text-align:center;font-size:14px}
 const q = new URLSearchParams(location.hash.slice(1));
 const safe = u => /^https:\/\/res\.cloudinary\.com\//.test(u || '') ? u : '';
 const attach = u => u.replace('/upload/', '/upload/fl_attachment/');
-const i = safe(q.get('i')), v = safe(q.get('v'));
+let i = safe(q.get('i')), v = safe(q.get('v'));
+// 짧은 주소: #c=클라우드&p=사진번호&v=1 (인쇄 사진에 들어가는 작은 QR)
+const c = q.get('c') || '', p = q.get('p') || '', short = /^[a-z0-9_-]+$/i.test(c) && /^[a-z0-9_\/-]+$/i.test(p);
+if (short) { i = `https://res.cloudinary.com/${c}/image/upload/${p}.jpg`; if (q.get('v') === '1') v = `https://res.cloudinary.com/${c}/video/upload/${p}_v.mp4`; }
 if (i) { document.getElementById('photo').hidden = false; document.getElementById('img').src = i; document.getElementById('imgDl').href = attach(i); }
 if (v) {
   const mp4 = v.replace(/\.[a-z0-9]+$/i, '.mp4'), vid = document.getElementById('vid'), wait = document.getElementById('vidWait');
   document.getElementById('movie').hidden = false; document.getElementById('vidDl').href = attach(mp4);
   // 영상은 사진보다 몇 초 늦게 올라가요. 아직 없으면 잠깐씩 다시 불러요.
-  let tries = 0; vid.onerror = () => { if (++tries > 40) { wait.textContent = '영상을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; return; } wait.hidden = false; setTimeout(() => { vid.src = mp4 + '?t=' + Date.now(); }, 3000); };
+  let tries = 0; vid.onerror = () => { if (++tries > 40) { if (short) { document.getElementById('movie').hidden = true; return; } wait.textContent = '영상을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; return; } wait.hidden = false; setTimeout(() => { vid.src = mp4 + '?t=' + Date.now(); }, 3000); };
   vid.onloadeddata = () => { wait.hidden = true; };
   vid.src = mp4;
 }

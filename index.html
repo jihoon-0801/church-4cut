@@ -569,7 +569,7 @@ const DEFAULT_SETTINGS = {
   video:true, phrases:PHRASES.join('\n'), idleSec:90, stepTimerOn:true, stepTimerSec:60, fullscreen:true, count:0,
   cam:{ deviceId:'', front:{mirror:true,rot:0,zoom:1,shiftY:0}, top:{mirror:false,rot:0,zoom:1,shiftY:0} },
   print:{ paperW:100, paperH:148, cut:true, offX:0, offY:0, maxCopies:4 },
-  qr:{ cloud:'', preset:'', base:'' },
+  qr:{ cloud:'', preset:'', base:'', print:'br', printMm:12 },
   sync:{ code:'', ver:0, hash:'', at:0 },
   poses:[], poseOn:true, poseMode:'corner', poseAlpha:40,
 };
@@ -1816,6 +1816,21 @@ const Sync = {
   newCode(){ const a = 'abcdefghjkmnpqrstuvwxyz23456789'; let c = ''; const r = crypto.getRandomValues(new Uint8Array(6)); r.forEach(x => c += a[x % a.length]); return c; },
 };
 const dlBase = () => (S.qr.base || location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, ''));
+// QR 받기 주소는 짧게 만들어요 (인쇄 사진 구석의 작은 QR도 잘 찍히도록)
+const shortDl = (pid, vid) => dlBase() + 'dl.html#c=' + encodeURIComponent(S.qr.cloud) + '&p=' + encodeURIComponent(pid) + (vid ? '&v=1' : '');
+// 인쇄할 사진 구석에 작은 QR을 얹어요. S.qr.print = 'br' 오른쪽 아래, 'bl', 'bc', 'tr', 'tl', '' 넣지 않기
+function qrOnCanvas(src, fr, text){
+  const pos = S.qr.print; if (!pos || !text || !window.qrcode) return src;
+  const q = qrcode(0, 'M'); q.addData(text); q.make();
+  const n = q.getModuleCount(), quiet = 2, c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const x = c.getContext('2d'); x.drawImage(src, 0, 0);
+  const k = c.width / fr.Wmm, size = Math.round(Math.min(Math.max(S.qr.printMm || 12, 8), 30) * k), m = Math.round(2.5 * k), cell = size / (n + 2*quiet);
+  const X = Math.round(pos.includes('l') ? m : pos.includes('r') ? c.width - m - size : (c.width - size) / 2), Y = Math.round(pos[0] === 't' ? m : c.height - m - size);
+  x.fillStyle = '#fff'; x.beginPath(); if (x.roundRect) x.roundRect(X, Y, size, size, cell * 1.5); else x.rect(X, Y, size, size); x.fill();
+  x.fillStyle = '#000'; const at = i => Math.round((i + quiet) * cell);
+  for (let r = 0; r < n; r++) for (let cc = 0; cc < n; cc++) if (q.isDark(r, cc)) x.fillRect(X + at(cc), Y + at(r), at(cc + 1) - at(cc), at(r + 1) - at(r));
+  return c;
+}
 function qrImg(text, px = 6){ if (!window.qrcode) return null; const q = qrcode(0, 'M'); q.addData(text); q.make(); return el('img', {src:q.createDataURL(px, 2), alt:'사진 받기 QR 코드'}); }
 SC.final = {
   async enter(){
@@ -1827,28 +1842,33 @@ SC.final = {
     S.count = (S.count || 0) + 1; save();
     { const tc = document.createElement('canvas'), k = 240 / Final.canvas.height; tc.width = Math.round(Final.canvas.width*k); tc.height = 240;   // 관리자에서 다시 인쇄하도록 기기에 기록
       tc.getContext('2d').drawImage(Final.canvas, 0, 0, tc.width, tc.height);
-      DB.addPhoto({id:Date.now(), at:Date.now(), name:fr.name, Wmm:fr.Wmm, Hmm:fr.Hmm, thumb:tc.toDataURL('image/jpeg', .7), blob:Final.blob}); }
-    Final.printing = false; this.copies(); this.resetIdle();
+      Final.rec = {id:Date.now(), at:Date.now(), name:fr.name, Wmm:fr.Wmm, Hmm:fr.Hmm, thumb:tc.toDataURL('image/jpeg', .7), blob:Final.blob}; DB.addPhoto(Final.rec); }
+    Final.printing = false; Final.waitQR = false; this.copies(); this.resetIdle();
+    // 인쇄 버튼은 사진이 올라가 QR 주소가 나올 때까지 잠깐 기다렸다가 사진 구석에 QR을 넣어요
+    let qrDone; Final.qrUrl = ''; Final.qrP = new Promise(r => qrDone = r);
     const qb = $('#qrBox'), qa = $('#qrArea'), msg = $('#qrMsg'); qa.innerHTML = '';
-    if (!(S.qr.cloud && S.qr.preset)) { qb.hidden = true; return; }
+    if (!(S.qr.cloud && S.qr.preset)) { qb.hidden = true; qrDone(''); return; }
     qb.hidden = false;
     const hasVid = !!(S.video && REC_MIME && sess.chosen.some(i => sess.shots[i] && sess.shots[i].clip));
     const vidP = hasVid ? makeVideo(tk).catch(() => null) : Promise.resolve(null);   // 사진 올리는 동안 영상도 같이 만들어요
     const showQR = (iu, vu) => { qa.innerHTML = ''; const im = qrImg(dlBase() + 'dl.html#i=' + encodeURIComponent(iu) + (vu ? '&v=' + encodeURIComponent(vu) : '')); if (im) qa.appendChild(im); };
     try {
       msg.textContent = '사진을 올리는 중이에요…';
-      const ij = await cloudUpload(Final.blob, 'image'); if (tk !== Final.token) return;
-      const vid = ij.public_id + '_v', vGuess = `https://res.cloudinary.com/${encodeURIComponent(S.qr.cloud)}/video/upload/${vid}.mp4`;
-      showQR(ij.secure_url, hasVid ? vGuess : '');
+      const ij = await cloudUpload(Final.blob, 'image').catch(e => { qrDone(''); throw e; });
+      const vid = ij.public_id + '_v', su = shortDl(ij.public_id, hasVid);
+      const rec = Final.rec; Final.qrUrl = su; qrDone(su); if (rec) { rec.qr = su; DB.addPhoto(rec); }   // 다시 인쇄할 때도 같은 QR
+      if (tk !== Final.token) return;
+      qa.innerHTML = ''; { const im = qrImg(su); if (im) qa.appendChild(im); }
+      if (S.qr.print) $('#finalImg').src = qrOnCanvas(Final.canvas, fr, su).toDataURL('image/jpeg', .9);   // 인쇄될 모습 그대로 보여 줘요
       msg.textContent = hasVid ? '핸드폰 카메라로 찍으면 사진과 영상을 받을 수 있어요 (영상은 몇 초 뒤에 떠요)' : '핸드폰 카메라로 찍으면 사진을 받을 수 있어요';
       if (!hasVid) return;
       const vb = await vidP; if (tk !== Final.token) return;
       let vj = null; if (vb) { try { vj = await cloudUpload(vb, 'video', vid.split('/').pop()); } catch(e) { console.warn(e); } }
       if (tk !== Final.token) return;
-      if (!vj) { showQR(ij.secure_url, ''); msg.textContent = '핸드폰 카메라로 찍으면 사진을 받을 수 있어요'; return; }
+      if (!vj) { qa.innerHTML = ''; { const im = qrImg(shortDl(ij.public_id, false)); if (im) qa.appendChild(im); } msg.textContent = '핸드폰 카메라로 찍으면 사진을 받을 수 있어요'; return; }
       if (vj.public_id !== vid) showQR(ij.secure_url, vj.secure_url);   // 예상한 주소와 다르면 QR을 다시 만들어요
       msg.textContent = '핸드폰 카메라로 찍으면 사진과 영상을 받을 수 있어요';
-    } catch(e) { console.warn(e); if (tk === Final.token) msg.textContent = '인터넷 연결을 확인해 주세요. QR을 만들지 못했어요.'; }
+    } catch(e) { console.warn(e); qrDone(''); if (tk === Final.token) msg.textContent = '인터넷 연결을 확인해 주세요. QR을 만들지 못했어요.'; }
   },
   leave(){ Final.token++; },
   copies(){ const max = Math.max(1, S.print.maxCopies); Final.copies = Math.min(Math.max(1, Final.copies), max); $('#cpNum').textContent = Final.copies;
@@ -1892,7 +1912,7 @@ function buildSheet(frameCv, fr){
 }
 /* 태블릿 앱(BoothApp) 안에서 열렸을 때: 프린터로 바로 인쇄, 기기에 저장 */
 const APP = window.BoothApp || null;
-const APP_VER = '10-28 e';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
+const APP_VER = '11-28 a';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
 const APK_URL = 'https://github.com/jihoon-0801/church-4cut/releases/download/app/church-4cut.apk';
 const boothCbs = {};
 window.__boothCb = (id, r) => { const f = boothCbs[id]; delete boothCbs[id]; if (f) f(r); };
@@ -1919,7 +1939,17 @@ async function printFrame(frameCv, fr, copies){
   if (framed) toast('미리보기 화면에서는 인쇄 창이 열리지 않아요. 앱 주소로 직접 열면 돼요.', 5000);
   window.print();
 }
-$('#printBtn').addEventListener('click', () => { Final.printing = true; Final.printAt = Date.now(); SC.final.resetIdle(); printFrame(Final.canvas, sess.frame, Final.copies); });
+$('#printBtn').addEventListener('click', async () => {
+  if (Final.waitQR) return;
+  Final.printing = true; Final.printAt = Date.now(); SC.final.resetIdle();
+  const fr = sess.frame, copies = Final.copies; let cv = Final.canvas;
+  if (S.qr.print && Final.qrP) {
+    let u = Final.qrUrl;
+    if (!u) { Final.waitQR = true; toast('사진에 넣을 QR을 만드는 중이에요…', 4000); u = await Promise.race([Final.qrP, new Promise(r => setTimeout(() => r(''), 15000))]); Final.waitQR = false; }
+    if (u) cv = qrOnCanvas(cv, fr, u); else if (S.qr.cloud && S.qr.preset) toast('인터넷이 느려서 이번 사진은 QR 없이 인쇄해요', 5000);
+  }
+  printFrame(cv, fr, copies);
+});
 
 /* ================= 관리자 ================= */
 const PH = { more:0, clr:0 };   // 관리자 사진 기록 목록 상태
@@ -2112,7 +2142,7 @@ SC.admin = {
       off.appendChild(num('좌우 위치 보정 (mm, + 오른쪽)', () => P.offX, v => P.offX = v, -10, 10, .5));
       off.appendChild(num('위아래 위치 보정 (mm, + 아래)', () => P.offY, v => P.offY = v, -10, 10, .5));
       p.appendChild(grp('위치 맞추기', '시험 인쇄해 보고 한쪽으로 치우치면 보정 값을 바꿔요.', off,
-        btn('시험 인쇄', async () => { const fr = FRAMES.find(f => f.enabled) || FRAMES[0]; await ensureImgs(fr); printFrame(frameCanvas(fr, 2, {numbers:true}), fr, 1); }, 'btn dark')));
+        btn('시험 인쇄', async () => { const fr = FRAMES.find(f => f.enabled) || FRAMES[0]; await ensureImgs(fr); printFrame(qrOnCanvas(frameCanvas(fr, 2, {numbers:true}), fr, dlBase() + 'dl.html#c=test&p=sample0000000000000000&v=1'), fr, 1); }, 'btn dark')));
       if (APP) {
         const found = el('div', {class:'row'});
         p.appendChild(grp('프린터로 바로 인쇄 (태블릿 앱)',
@@ -2132,7 +2162,7 @@ SC.admin = {
       for (const r of await DB.listPhotos(shown)) { const it = el('div', {class:'fitem'});
         it.appendChild(el('img', {src:r.thumb, alt:''}));
         it.appendChild(el('div', {class:'nm'}, new Date(r.at).toLocaleString('ko-KR', {month:'numeric', day:'numeric', hour:'numeric', minute:'2-digit'})));
-        it.appendChild(btn('다시 인쇄', async () => { const x = await loadCv(r.id); if (x) printFrame(x.c, {Wmm:x.r.Wmm, Hmm:x.r.Hmm}, 1); }, 'btn dark'));
+        it.appendChild(btn('다시 인쇄', async () => { const x = await loadCv(r.id); if (x) { const f = {Wmm:x.r.Wmm, Hmm:x.r.Hmm}; printFrame(x.r.qr ? qrOnCanvas(x.c, f, x.r.qr) : x.c, f, 1); } }, 'btn dark'));
         it.appendChild(btn('사진 저장', async () => { const x = await DB.getPhoto(r.id); if (x) saveFile(x.blob, `네컷_${new Date(x.at).toISOString().slice(0,16).replace(/[-:T]/g, '')}.jpg`); }));
         rl.appendChild(it); }
       const more = el('div', {class:'row'});
@@ -2152,6 +2182,14 @@ SC.admin = {
       const row = p.lastChild.lastChild; const res = el('span', {class:'small'});
       row.appendChild(btn('연결 시험', async () => { res.textContent = '올리는 중…'; try { const c = mk(60, 60, x => { x.fillStyle = '#ff5c8a'; x.fillRect(0, 0, 60, 60); }); const b = await new Promise(r => c.toBlob(r, 'image/png')); const u = await cloudUpload(b, 'image'); res.textContent = '잘 연결됐어요: ' + u; } catch(e) { res.textContent = '실패했어요: ' + e.message; } }, 'btn dark'));
       row.appendChild(res);
+      { const fr = FRAMES.find(f => f.enabled) || FRAMES[0], prev = el('img', {alt:'QR이 들어간 인쇄 미리보기', style:'height:340px;width:auto;max-width:100%;object-fit:contain;align-self:flex-start;border:1px solid #ddd;border-radius:6px'});
+        const draw = async () => { if (!fr) return; await ensureImgs(fr); prev.src = qrOnCanvas(frameCanvas(fr, 1, {numbers:true}), fr, dlBase() + 'dl.html#c=test&p=sample0000000000000000&v=1').toDataURL('image/jpeg', .85); };
+        const ps = el('select', {class:'f', 'aria-label':'인쇄 사진의 QR 위치'});
+        [['br','오른쪽 아래 (추천)'],['bl','왼쪽 아래'],['bc','가운데 아래'],['tr','오른쪽 위'],['tl','왼쪽 위'],['','넣지 않기']].forEach(([v, n]) => { const o = el('option', {value:v}, n); if ((S.qr.print || '') === v) o.selected = true; ps.appendChild(o); });
+        ps.addEventListener('change', () => { S.qr.print = ps.value; save(); draw(); });
+        const sz = rng('QR 크기', () => S.qr.printMm || 12, v => { S.qr.printMm = v; draw(); }, 10, 20, 1, v => v + 'mm');
+        p.appendChild(grp('인쇄 사진에 QR 넣기', '인쇄되는 사진 구석에 작은 QR을 넣어요. 나중에 사진을 보고도 핸드폰으로 찍어서 사진과 영상을 받을 수 있어요. 프레임 글씨나 그림을 가리면 위치를 바꿔 주세요. (위 Cloudinary 값이 있어야 들어가요)', ps, sz, prev));
+        draw(); }
       p.appendChild(el('div', {class:'help'}, '<b>Cloudinary 설정 방법</b><ol><li>cloudinary.com에서 무료로 가입해요.</li><li>대시보드 첫 화면의 <b>Cloud name</b>을 복사해요.</li><li>Settings → Upload → Upload presets에서 <b>Add upload preset</b>을 누르고 Signing mode를 <b>Unsigned</b>로 저장해요. 그 이름이 Upload preset이에요.</li><li>올라간 사진은 Cloudinary의 Media Library에서 모아 보거나 지울 수 있어요.</li></ol>QR 다운로드 페이지는 이 앱과 같은 곳에 있는 dl.html 파일이에요.'));
     }
     if (atab === 'backup') {
@@ -2727,7 +2765,7 @@ try { await Promise.race([document.fonts.ready, sleep(2500)]); await Promise.rac
 await Promise.all(USTK.map(u => getImg(u.src).p));
 buildStickers();
 go('home');
-if (/[?&]debug\b/.test(location.search)) window.__c4 = { get STK(){ return STK; }, get STK_CATS(){ return STK_CATS; }, Cam, makeVideo:() => makeVideo(Final.token), detectHoles, punchWhite, punchAt, Editor, buildSheet, get sess(){ return sess; }, get FRAMES(){ return FRAMES; }, Final, get S(){ return S; }, save, Sync };
+if (/[?&]debug\b/.test(location.search)) window.__c4 = { get STK(){ return STK; }, get STK_CATS(){ return STK_CATS; }, Cam, makeVideo:() => makeVideo(Final.token), detectHoles, punchWhite, punchAt, Editor, buildSheet, get sess(){ return sess; }, get FRAMES(){ return FRAMES; }, Final, get S(){ return S; }, save, Sync, qrOnCanvas, frameCanvas, ensureImgs, go, shortDl };
 })();
 </script>
 
