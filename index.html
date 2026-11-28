@@ -1933,7 +1933,7 @@ function buildSheet(frameCv, fr){
 }
 /* 태블릿 앱(BoothApp) 안에서 열렸을 때: 프린터로 바로 인쇄, 기기에 저장 */
 const APP = window.BoothApp || null;
-const APP_VER = '11-29 a';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
+const APP_VER = '11-29 b';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
 const APK_URL = 'https://github.com/jihoon-0801/church-4cut/releases/download/app/church-4cut.apk';
 const boothCbs = {};
 window.__boothCb = (id, r) => { const f = boothCbs[id]; delete boothCbs[id]; if (f) f(r); };
@@ -2651,8 +2651,20 @@ SC.editor = { resize(){ Editor.draw(); } };
       fr.slots.push(ns[0]); await ensureImgs(fr); Editor.sel = {t:'slot', i:fr.slots.length - 1}; toast(`${fr.slots.length}번 칸으로 넣었어요`); Editor.change(); return; }
     if (Editor.punch && Editor.fr.overlay) { const fr = Editor.fr; (async () => {
       const r = await punchAt(fr.overlay, p.x/Editor.W(), p.y/Editor.H());
-      if (!r || !r.url) { toast(r && r.tooBig ? '그림 전체가 같은 색이라 뚫을 수 없어요. 칸에 테두리를 넣거나 다른 색으로 칠해 주세요' : '이미 투명한 곳이에요', 4500); return; }
-      fr.overlay = r.url; await ensureImgs(fr); const s = await detectHoles(fr); if (s.length) { fr.slots = s.map(o => ({...o, shape:fr.slots[0] ? fr.slots[0].shape : 'rect'})); Editor.sel = null; }
+      if (r && !r.url && !r.tooBig && r.cnt === 0) {   // 이미 투명한 곳: 그 구멍을 칸으로 넣기
+        const sl = await slotAt(fr.overlay, p.x/Editor.W(), p.y/Editor.H()), W = Editor.W(), H = Editor.H();
+        if (!sl || sl.fail) { toast('여기는 이미 뚫려 있는데 칸 모양을 찾지 못했어요. 사진칸 탭에서 칸을 직접 넣어 주세요', 5000); return; }
+        const ns = {x:Math.round(sl.fx*W), y:Math.round(sl.fy*H), w:Math.round(sl.fw*W), h:Math.round(sl.fh*H), shape:fr.slots[0] ? fr.slots[0].shape : 'rect'};
+        const cx = ns.x + ns.w/2, cy = ns.y + ns.h/2, have = fr.slots.findIndex(o => cx > o.x && cx < o.x + o.w && cy > o.y && cy < o.y + o.h);
+        if (have >= 0) { toast(`여기는 이미 ${have + 1}번 칸이에요`); return; }
+        fr.slots.push(ns); Editor.sel = {t:'slot', i:fr.slots.length - 1}; toast(`${fr.slots.length}번 칸으로 넣었어요`); Editor.change(); return; }
+      if (!r || !r.url) { toast(r && r.tooBig ? '그림 전체가 같은 색이라 뚫을 수 없어요. 칸에 테두리를 넣거나 다른 색으로 칠해 주세요' : '이 자리는 뚫을 수 없어요', 4500); return; }
+      fr.overlay = r.url; await ensureImgs(fr); const s = await detectHoles(fr);
+      if (s.length) { const inS = o => s.some(q => o.x + o.w/2 > q.x && o.x + o.w/2 < q.x + q.w && o.y + o.h/2 > q.y && o.y + o.h/2 < q.y + q.h);
+        const im = await getImg(fr.overlay).p, tc = document.createElement('canvas'); tc.width = Editor.W(); tc.height = Editor.H(); const tx = tc.getContext('2d'); if (im) tx.drawImage(im, 0, 0, tc.width, tc.height);
+        const clear = o => { const d = tx.getImageData(Math.round(o.x + o.w/2), Math.round(o.y + o.h/2), 1, 1).data; return d[3] <= 60; };
+        const kept = fr.slots.filter(o => !inS(o) && clear(o));   // 자동으로 못 찾던 뚫린 칸(직접 넣은 칸)은 그대로 둬요
+        fr.slots = s.map(o => ({...o, shape:fr.slots[0] ? fr.slots[0].shape : 'rect'})).concat(kept); Editor.sel = null; }
       toast(`칸을 뚫었어요 (지금 ${s.length}칸)`); Editor.change(); })(); return; }
     const h = Editor.hit(p);
     if (!h) { if (Editor.sel) { Editor.sel = null; Editor.change(); } Editor.drag = Editor.zoom > 1 ? {mode:'pan', d0:devXY(e), pan0:{...Editor.pan}} : null; return; }
@@ -2781,6 +2793,40 @@ async function maskSlots(src, W, H, at){
   return out;
 }
 // 누른 곳과 같은 색으로 이어진 부분만 투명하게 (배경도 하얀색일 때, 칸 색이 하얗지 않을 때)
+/* 누른 곳에서 이어진 영역 찾기. 칸 테두리에 작은 틈이 있어 바깥(눈 쌓인 바닥 등)으로 새면
+   영역을 조금씩 깎아서(틈 막기) 다시 찾고, 찾은 뒤 다시 원래 크기로 넓혀요 */
+function regionAt(mask, w, h, s0){
+  const N = w*h, sat = m => { const S = new Int32Array((w+1)*(h+1)); for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += m(y*w + x); S[(y+1)*(w+1) + x+1] = S[y*(w+1) + x+1] + row; } } return S; };
+  const box = (S, x, y, e) => { const x0 = Math.max(0, x-e), y0 = Math.max(0, y-e), x1 = Math.min(w, x+e+1), y1 = Math.min(h, y+e+1); return S[y1*(w+1)+x1] - S[y0*(w+1)+x1] - S[y1*(w+1)+x0] + S[y0*(w+1)+x0]; };
+  const notM = sat(i => mask[i] ? 0 : 1), unit = Math.max(1, Math.round(Math.max(w, h)/600));
+  let first = null;
+  for (const e of [0, 1, 2, 3, 4, 6, 8, 11].map(v => v*unit)) {
+    const ok = i => mask[i] && (e === 0 || box(notM, i % w, (i / w) | 0, e) === 0);
+    if (!ok(s0)) break;
+    const lab = new Uint8Array(N), st = [s0]; lab[s0] = 1; let minx = w, miny = h, maxx = 0, maxy = 0;
+    while (st.length) { const q = st.pop(), qx = q % w, qy = (q - qx)/w;
+      if (qx < minx) minx = qx; if (qx > maxx) maxx = qx; if (qy < miny) miny = qy; if (qy > maxy) maxy = qy;
+      for (const n of [qx > 0 ? q-1 : -1, qx < w-1 ? q+1 : -1, q-w, q+w]) if (n >= 0 && n < N && !lab[n] && ok(n)) { lab[n] = 1; st.push(n); } }
+    const edge = minx <= e || miny <= e || maxx >= w-1-e || maxy >= h-1-e;
+    let out = lab, cnt = 0;
+    if (e) { const L = sat(i => lab[i]); out = new Uint8Array(N); for (let i = 0; i < N; i++) if (mask[i] && box(L, i % w, (i / w) | 0, e) > 0) out[i] = 1; }
+    minx = w; miny = h; maxx = 0; maxy = 0; for (let i = 0; i < N; i++) if (out[i]) { cnt++; const x = i % w, y = (i - x)/w; if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y; }
+    const r = {lab:out, cnt, edge, box:{x:minx, y:miny, w:maxx - minx + 1, h:maxy - miny + 1}};
+    if (!first) first = r;
+    if (!edge && cnt < N*0.6) return r;
+  }
+  return first ? {...first, leak:true} : null;
+}
+// 이미 투명한 곳을 누르면: 그 구멍을 칸으로 넣어요 (테두리 틈으로 새도 틈을 막고 찾아요)
+async function slotAt(src, fx, fy){
+  const im = await getImg(src).p; if (!im) return null;
+  const [w, h] = dims(im); const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(im, 0, 0);
+  const a = x.getImageData(0, 0, w, h).data, N = w*h, mask = new Uint8Array(N); for (let i = 0; i < N; i++) mask[i] = a[i*4+3] <= 60 ? 1 : 0;
+  const sx = Math.min(w-1, Math.max(0, Math.floor(fx*w))), sy = Math.min(h-1, Math.max(0, Math.floor(fy*h)));
+  if (!mask[sy*w + sx]) return null;
+  const r = regionAt(mask, w, h, sy*w + sx); if (!r || r.leak) return {fail:true};
+  return {fx:r.box.x/w, fy:r.box.y/h, fw:r.box.w/w, fh:r.box.h/h};
+}
 async function punchAt(src, fx, fy){
   const im = await getImg(src).p; if (!im) return null;
   const [w, h] = dims(im); const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(im, 0, 0);
@@ -2790,9 +2836,9 @@ async function punchAt(src, fx, fy){
   const R = a[s0], G = a[s0+1], B = a[s0+2];
   const dist = i => Math.max(Math.abs(a[i*4] - R), Math.abs(a[i*4+1] - G), Math.abs(a[i*4+2] - B));
   const near = (i, t) => a[i*4+3] > 60 && dist(i) <= t;
-  const lab = new Uint8Array(N), st = new Int32Array(N); let top = 0, cnt = 0; st[top++] = sy*w + sx; lab[sy*w + sx] = 1;
-  while (top) { const q = st[--top], qx = q % w; cnt++;
-    for (const n of [qx > 0 ? q-1 : -1, qx < w-1 ? q+1 : -1, q-w, q+w]) if (n >= 0 && n < N && !lab[n] && near(n, 10)) { lab[n] = 1; st[top++] = n; } }
+  const mask = new Uint8Array(N); for (let i = 0; i < N; i++) mask[i] = near(i, 10) ? 1 : 0;
+  const rg = regionAt(mask, w, h, sy*w + sx); if (!rg) return {url:null, cnt:0};
+  const lab = rg.lab, cnt = rg.cnt;
   if (cnt > N*0.85) return {url:null, cnt, tooBig:true};
   for (let i = 0; i < N; i++) if (lab[i]) a[i*4+3] = 0;
   for (let pass = 0; pass < 2; pass++) { const kill = [];
@@ -2826,7 +2872,7 @@ try { await Promise.race([document.fonts.ready, sleep(2500)]); await Promise.rac
 await Promise.all(USTK.map(u => getImg(u.src).p));
 buildStickers();
 go('home');
-if (/[?&]debug\b/.test(location.search)) window.__c4 = { get STK(){ return STK; }, get STK_CATS(){ return STK_CATS; }, Cam, makeVideo:() => makeVideo(Final.token), detectHoles, punchWhite, punchAt, Editor, buildSheet, get sess(){ return sess; }, get FRAMES(){ return FRAMES; }, Final, get S(){ return S; }, save, Sync, qrOnCanvas, frameCanvas, ensureImgs, go, shortDl, Stock, PrintLock };
+if (/[?&]debug\b/.test(location.search)) window.__c4 = { get STK(){ return STK; }, get STK_CATS(){ return STK_CATS; }, Cam, makeVideo:() => makeVideo(Final.token), detectHoles, punchWhite, punchAt, Editor, buildSheet, get sess(){ return sess; }, get FRAMES(){ return FRAMES; }, Final, get S(){ return S; }, save, Sync, qrOnCanvas, frameCanvas, ensureImgs, go, shortDl, Stock, PrintLock, slotAt };
 })();
 </script>
 
