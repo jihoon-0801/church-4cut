@@ -370,6 +370,12 @@ input[type=range]{width:100%;accent-color:var(--ink)}
 
 .toast{position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:14px;padding:12px 18px;max-width:min(92vw,560px);text-align:center;z-index:40;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
+.lockscr{position:fixed;inset:0;z-index:18;background:rgba(10,8,14,.88);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;touch-action:none}
+.lockscr .big{font-size:72px;line-height:1}
+.lockscr h2{margin:0;font-size:clamp(26px,4.5vw,40px)}
+.lockscr p{margin:0;font-size:clamp(17px,2.6vw,22px);opacity:.85}
+.lockscr .tm{font-size:clamp(30px,5vw,48px);font-weight:700;font-variant-numeric:tabular-nums}
+.lockscr .adm{position:absolute;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));background:transparent;color:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.3);border-radius:10px;padding:8px 14px;font-size:14px}
 #printArea{display:none}
 @media print{
   /* 인쇄할 사진만 남기고, 빈 페이지가 생기지 않게 여백과 다른 요소를 모두 없애요 */
@@ -534,6 +540,19 @@ input[type=range]{width:100%;accent-color:var(--ink)}
     <button class="btn" id="pinCancel">취소</button>
   </div>
 </div>
+<div class="lockscr" id="printLock" hidden>
+  <div class="big">🖨️</div>
+  <h2>사진을 인쇄하고 있어요</h2>
+  <p>사진이 다 나올 때까지 화면을 누르지 말고 기다려 주세요</p>
+  <div class="tm" id="lockTime"></div>
+  <button class="adm" id="lockAdmin" type="button">관리자</button>
+</div>
+<div class="lockscr" id="stockStop" hidden>
+  <div class="big">⛔</div>
+  <h2 id="stockTitle">용지가 다 떨어졌어요</h2>
+  <p>잠시만 기다려 주세요. 관리자가 채워 넣으면 다시 찍을 수 있어요.</p>
+  <button class="adm" id="stockAdmin" type="button">관리자</button>
+</div>
 <div class="toast" id="toast" role="status"></div>
 <div id="printArea"></div>
 
@@ -568,7 +587,8 @@ const DEFAULT_SETTINGS = {
   shotTimer:6, extraShots:2, filterTimerOn:true, filterTimerSec:15, filters:Object.keys(PRESETS), defaultFilter:'insaeng',
   video:true, phrases:PHRASES.join('\n'), idleSec:90, stepTimerOn:true, stepTimerSec:60, fullscreen:true, count:0,
   cam:{ deviceId:'', front:{mirror:true,rot:0,zoom:1,shiftY:0}, top:{mirror:false,rot:0,zoom:1,shiftY:0} },
-  print:{ paperW:100, paperH:148, cut:true, offX:0, offY:0, maxCopies:4 },
+  print:{ paperW:100, paperH:148, cut:true, offX:0, offY:0, maxCopies:4, lockOn:true, lockSec:60 },
+  stock:{ on:false, paper:18, ink:54, paperFull:18, inkFull:54 },   // 남은 용지·잉크 (기기마다 따로)
   qr:{ cloud:'', preset:'', base:'', print:'br', printMm:12 },
   sync:{ code:'', ver:0, hash:'', at:0 },
   poses:[], poseOn:true, poseMode:'corner', poseAlpha:40,
@@ -1398,11 +1418,12 @@ SC.home = {
     if (S.logoImg) lg.appendChild(el('img', {src:S.logoImg, alt:S.churchName || '교회 로고'}));
     else if (S.churchName) lg.textContent = S.churchName;
     $('#countNum0').textContent = (S.count || 0).toLocaleString('ko-KR');
-    sess = null;
+    sess = null; Stock.check();
   },
 };
 const DEFAULT_HOME_IMG = 'data:image/svg+xml;utf8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 260"><g stroke="#ffffff" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"><rect x="40" y="70" width="240" height="160" rx="30" fill="#1c1c1c"/><path d="M110 70l18-28h64l18 28" fill="#1c1c1c"/><circle cx="160" cy="150" r="52" fill="#ffd6e2"/><circle cx="160" cy="150" r="28" fill="#1c1c1c"/><circle cx="238" cy="104" r="9" fill="#ffffff"/></g><path d="M262 30c-10-14-32-4-22 14l22 22 22-22c10-18-12-28-22-14z" fill="#ff5c8a" stroke="#121114" stroke-width="5"/><path d="M60 26l6 14 14 6-14 6-6 14-6-14-14-6 14-6z" fill="#ffd84a" stroke="#121114" stroke-width="4" stroke-linejoin="round"/></svg>`);
 $('#goFrames').addEventListener('click', async () => {
+  if (Stock.check()) return;
   beep(0, .001, .0001);
   if (S.fullscreen && !document.fullscreenElement && document.documentElement.requestFullscreen) { try { await document.documentElement.requestFullscreen(); } catch(e) {} }
   go('frames');
@@ -1711,7 +1732,7 @@ const Sync = {
   // Cloudinary는 raw 파일 이름 끝에 올린 파일의 확장자를 붙여요 (.txt, 예전 것은 .gz)
   found:{}, lastStatus:'',
   url(n, ext){ return `https://res.cloudinary.com/${encodeURIComponent(this.cloud())}/raw/upload/v${Math.floor(Date.now()/1000)}/c4sync/${S.sync.code}/${n}.${ext || this.found[S.sync.code + '/' + n] || 'txt'}`; },
-  shared(){ const o = clone(S); delete o.cam; delete o.sync; delete o.count; return {settings:o, frames:FRAMES, stickers:USTK}; },
+  shared(){ const o = clone(S); delete o.cam; delete o.sync; delete o.count; delete o.stock; return {settings:o, frames:FRAMES, stickers:USTK}; },
   async hash(str){ try { const d = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(str)); return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join(''); } catch(e) { return String(str.length); } },
   async exists(n){ if (n <= 0) return true;
     for (const ext of ['txt', 'gz']) {
@@ -1803,7 +1824,7 @@ const Sync = {
       const r = await fetch(this.url(n), {cache:'no-store'}); if (!r.ok) throw new Error('받기 실패 ' + r.status);
       const str = await this.unpack(await r.blob()), j = JSON.parse(str);
       await this.dropImages(j);
-      const keep = {cam:S.cam, sync:S.sync, count:S.count};
+      const keep = {cam:S.cam, sync:S.sync, count:S.count, stock:S.stock};
       S = merge(clone(DEFAULT_SETTINGS), j.settings); Object.assign(S, keep);
       if (Array.isArray(j.frames)) FRAMES = j.frames; if (Array.isArray(j.stickers)) USTK = j.stickers;
       S.sync.ver = n; S.sync.hash = await this.hash(JSON.stringify(this.shared())); S.sync.at = Date.now();
@@ -1871,10 +1892,10 @@ SC.final = {
     } catch(e) { console.warn(e); qrDone(''); if (tk === Final.token) msg.textContent = '인터넷 연결을 확인해 주세요. QR을 만들지 못했어요.'; }
   },
   leave(){ Final.token++; },
-  copies(){ const max = Math.max(1, S.print.maxCopies); Final.copies = Math.min(Math.max(1, Final.copies), max); $('#cpNum').textContent = Final.copies;
+  copies(){ const max = Math.max(1, Math.min(S.print.maxCopies, Stock.left())); Final.copies = Math.min(Math.max(1, Final.copies), max); $('#cpNum').textContent = Final.copies;
     const per = sheetLayout(sess.frame).n; $('#cpMsg').textContent = per > 1 ? `용지 1장에 ${per}개씩 나와요. 잘라서 나눠 가져요.` : '용지 1장에 1개씩 나와요.'; },
   // 인쇄를 누른 뒤에는 출력이 끝날 때까지 넉넉히 기다려요 (중간에 처음 화면으로 가면 안드로이드가 인쇄를 취소함)
-  resetIdle(){ Step.start(Final.printing ? Math.max(S.idleSec, 300) : S.idleSec, () => { if (document.hidden) this.resetIdle(); else go('home'); }); },
+  resetIdle(){ Step.start(Final.printing ? Math.max(S.idleSec, 300) : S.idleSec, () => { if (document.hidden || PrintLock.on) this.resetIdle(); else go('home'); }); },
 };
 $('#final').addEventListener('pointerdown', () => { if (cur === 'final') SC.final.resetIdle(); });
 ['visibilitychange', 'afterprint', 'focus'].forEach(ev => (ev === 'visibilitychange' ? document : window).addEventListener(ev, () => { if (cur === 'final' && !document.hidden) SC.final.resetIdle(); }));
@@ -1912,13 +1933,37 @@ function buildSheet(frameCv, fr){
 }
 /* 태블릿 앱(BoothApp) 안에서 열렸을 때: 프린터로 바로 인쇄, 기기에 저장 */
 const APP = window.BoothApp || null;
-const APP_VER = '11-28 a';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
+const APP_VER = '11-29 a';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
 const APK_URL = 'https://github.com/jihoon-0801/church-4cut/releases/download/app/church-4cut.apk';
 const boothCbs = {};
 window.__boothCb = (id, r) => { const f = boothCbs[id]; delete boothCbs[id]; if (f) f(r); };
 function booth(method, ...args){ return new Promise(res => { const id = uid(); boothCbs[id] = res; try { APP[method](id, ...args); } catch(e) { delete boothCbs[id]; res({ok:false, msg:String(e)}); } }); }
 const blobB64 = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
+/* 남은 용지·잉크: 인쇄한 장수만큼 줄이고, 0이 되면 처음 화면에서 멈춰요 (관리자가 채우면 풀림) */
+const Stock = {
+  left(){ const k = S.stock; return k && k.on ? Math.max(0, Math.min(k.paper, k.ink)) : Infinity; },
+  use(n){ const k = S.stock; if (!k || !k.on) return; k.paper = Math.max(0, k.paper - n); k.ink = Math.max(0, k.ink - n); save(); },
+  check(){   // 떨어졌으면 멈춤 화면을 보여 주고 true
+    const k = S.stock, out = !!(k && k.on && (k.paper <= 0 || k.ink <= 0));
+    if (out) $('#stockTitle').textContent = k.paper <= 0 && k.ink <= 0 ? '용지와 잉크가 다 떨어졌어요' : k.paper <= 0 ? '용지가 다 떨어졌어요' : '잉크가 다 떨어졌어요';
+    $('#stockStop').hidden = !(out && cur === 'home'); return out;
+  },
+};
+$('#stockAdmin').addEventListener('click', () => openPin(() => { $('#stockStop').hidden = true; atab = 'print'; go('admin'); }));
+/* 인쇄하는 동안 화면 잠그기: 다른 사람이 새로 찍기 시작하면 인쇄가 취소될 수 있어서요. 관리자 번호로만 일찍 풀어요 */
+const PrintLock = {
+  on:false, until:0, id:0,
+  start(sheets){
+    if (S.print.lockOn === false) return;
+    this.until = Math.max(this.until, Date.now() + (sheets * (S.print.lockSec || 60) + 10) * 1000); this.on = true; $('#printLock').hidden = false;
+    clearInterval(this.id); this.tick(); this.id = setInterval(() => this.tick(), 500);
+  },
+  tick(){ const s = Math.ceil((this.until - Date.now()) / 1000); if (s <= 0) return this.stop(); $('#lockTime').textContent = `${Math.floor(s/60)}:${String(s%60).padStart(2, '0')}`; },
+  stop(){ clearInterval(this.id); this.on = false; this.until = 0; $('#printLock').hidden = true; if (cur === 'final') SC.final.resetIdle(); },
+};
+$('#lockAdmin').addEventListener('click', () => openPin(() => { PrintLock.stop(); toast('화면 잠금을 풀었어요'); }));
 async function printFrame(frameCv, fr, copies){
+  Stock.use(copies); if (cur !== 'admin') PrintLock.start(copies);
   const sheet = buildSheet(frameCv, fr);
   const blob = await new Promise(r => sheet.toBlob(r, 'image/jpeg', .95));
   if (APP && S.print.direct !== false) {
@@ -1940,7 +1985,9 @@ async function printFrame(frameCv, fr, copies){
   window.print();
 }
 $('#printBtn').addEventListener('click', async () => {
-  if (Final.waitQR) return;
+  if (Final.waitQR || PrintLock.on) return;
+  if (Stock.left() < 1) { toast('용지나 잉크가 다 떨어졌어요. 관리자를 불러 주세요.', 5000); return; }
+  Final.copies = Math.min(Final.copies, Stock.left());
   Final.printing = true; Final.printAt = Date.now(); SC.final.resetIdle();
   const fr = sess.frame, copies = Final.copies; let cv = Final.canvas;
   if (S.qr.print && Final.qrP) {
@@ -1954,12 +2001,12 @@ $('#printBtn').addEventListener('click', async () => {
 /* ================= 관리자 ================= */
 const PH = { more:0, clr:0 };   // 관리자 사진 기록 목록 상태
 const Pin = { v:'' };
-function openPin(){ Pin.v = ''; drawPin(); $('#pinModal').hidden = false; }
+function openPin(cb){ Pin.v = ''; Pin.cb = typeof cb === 'function' ? cb : null; drawPin(); $('#pinModal').hidden = false; }
 function drawPin(){ $$('#pinDots i').forEach((d, i) => d.classList.toggle('on', i < Pin.v.length)); }
 (() => { const kp = $('#keypad'); ['1','2','3','4','5','6','7','8','9','','0','⌫'].forEach(k => {
   const b = el('button', {type:'button', 'aria-label':k === '⌫' ? '지우기' : k}, k); if (!k) b.style.visibility = 'hidden';
   b.addEventListener('click', () => { if (k === '⌫') Pin.v = Pin.v.slice(0, -1); else if (Pin.v.length < 4) Pin.v += k; drawPin();
-    if (Pin.v.length === 4) { if (Pin.v === S.pin) { $('#pinModal').hidden = true; go('admin'); } else { toast('비밀번호가 달라요'); Pin.v = ''; setTimeout(drawPin, 150); } } });
+    if (Pin.v.length === 4) { if (Pin.v === S.pin) { $('#pinModal').hidden = true; const cb = Pin.cb; Pin.cb = null; if (cb) cb(); else go('admin'); } else { toast('비밀번호가 달라요'); Pin.v = ''; setTimeout(drawPin, 150); } } });
   kp.appendChild(b); }); })();
 $('#gear').addEventListener('click', openPin);
 $('#pinCancel').addEventListener('click', () => $('#pinModal').hidden = true);
@@ -2138,6 +2185,20 @@ SC.admin = {
       const two = p.lastChild.querySelector('.two');
       two.appendChild(num('용지 가로 (mm)', () => P.paperW, v => P.paperW = v, 30, 300, .5));
       two.appendChild(num('용지 세로 (mm)', () => P.paperH, v => P.paperH = v, 30, 300, .5));
+      { const K = S.stock, st = el('p', {style:'font-weight:700;margin:0'}), show = () => st.textContent = `지금 남은 장수: 용지 ${K.paper}장 · 잉크 ${K.ink}장`;
+        const pn = num('지금 용지함에 남은 용지 (장)', () => K.paper, v => { K.paper = v; show(); }, 0, 200), ik = num('지금 잉크로 더 뽑을 수 있는 장수', () => K.ink, v => { K.ink = v; show(); }, 0, 200);
+        const two = el('div', {class:'two'}); two.appendChild(pn); two.appendChild(ik);
+        const full = el('div', {class:'two'}); full.appendChild(num('용지함 가득 채우면 (장)', () => K.paperFull, v => K.paperFull = v, 1, 200)); full.appendChild(num('잉크 1개로 뽑는 장수', () => K.inkFull, v => K.inkFull = v, 1, 200));
+        const row = el('div', {class:'row'});
+        row.appendChild(btn('용지 가득 채웠어요', () => { K.paper = K.paperFull; save(); toast(`용지 ${K.paper}장으로 맞췄어요`); this.render(); }, 'btn dark'));
+        row.appendChild(btn('잉크 새로 끼웠어요', () => { K.ink = K.inkFull; save(); toast(`잉크 ${K.ink}장으로 맞췄어요`); this.render(); }, 'btn dark'));
+        show();
+        p.appendChild(grp('용지·잉크 떨어지면 멈추기', '인쇄한 장수를 세어서 용지나 잉크가 0장이 되면, 손님이 시작하기 전에 처음 화면에서 멈춰요. 관리자가 채우고 아래 버튼을 누르면 다시 찍을 수 있어요. 이 기기에서만 세요.',
+          tog('다 떨어지면 시작 못 하게 멈추기', () => K.on, v => { K.on = v; this.render(); }), K.on ? st : null, K.on ? row : null, K.on ? two : null, K.on ? full : null,
+          K.on ? '<span class="small">RP-108은 용지 108장 + 잉크 2개(1개에 54장)예요. CP1500 용지함은 한 번에 18장까지 들어가요.</span>' : null)); }
+      p.appendChild(grp('인쇄하는 동안 화면 잠그기', '인쇄를 누르면 사진이 다 나올 때까지 화면을 잠가서 다른 사람이 새로 찍지 못하게 해요. 일찍 풀려면 잠금 화면 오른쪽 아래 "관리자"를 누르고 비밀번호를 넣어요.',
+        tog('인쇄 중 화면 잠그기', () => S.print.lockOn !== false, v => S.print.lockOn = v),
+        num('한 장 인쇄에 기다리는 시간 (초)', () => S.print.lockSec || 60, v => S.print.lockSec = v, 20, 300, 5)));
       const off = el('div', {class:'two'});
       off.appendChild(num('좌우 위치 보정 (mm, + 오른쪽)', () => P.offX, v => P.offX = v, -10, 10, .5));
       off.appendChild(num('위아래 위치 보정 (mm, + 아래)', () => P.offY, v => P.offY = v, -10, 10, .5));
@@ -2765,7 +2826,7 @@ try { await Promise.race([document.fonts.ready, sleep(2500)]); await Promise.rac
 await Promise.all(USTK.map(u => getImg(u.src).p));
 buildStickers();
 go('home');
-if (/[?&]debug\b/.test(location.search)) window.__c4 = { get STK(){ return STK; }, get STK_CATS(){ return STK_CATS; }, Cam, makeVideo:() => makeVideo(Final.token), detectHoles, punchWhite, punchAt, Editor, buildSheet, get sess(){ return sess; }, get FRAMES(){ return FRAMES; }, Final, get S(){ return S; }, save, Sync, qrOnCanvas, frameCanvas, ensureImgs, go, shortDl };
+if (/[?&]debug\b/.test(location.search)) window.__c4 = { get STK(){ return STK; }, get STK_CATS(){ return STK_CATS; }, Cam, makeVideo:() => makeVideo(Final.token), detectHoles, punchWhite, punchAt, Editor, buildSheet, get sess(){ return sess; }, get FRAMES(){ return FRAMES; }, Final, get S(){ return S; }, save, Sync, qrOnCanvas, frameCanvas, ensureImgs, go, shortDl, Stock, PrintLock };
 })();
 </script>
 
