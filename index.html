@@ -587,9 +587,9 @@ const DEFAULT_SETTINGS = {
   shotTimer:6, extraShots:2, filterTimerOn:true, filterTimerSec:15, filters:Object.keys(PRESETS), defaultFilter:'insaeng',
   video:true, phrases:PHRASES.join('\n'), idleSec:90, stepTimerOn:true, stepTimerSec:60, fullscreen:true, count:0,
   cam:{ deviceId:'', front:{mirror:true,rot:0,zoom:1,shiftY:0}, top:{mirror:false,rot:0,zoom:1,shiftY:0} },
-  print:{ paperW:100, paperH:148, cut:true, offX:0, offY:0, maxCopies:4, lockOn:true, lockSec:60 },
+  print:{ paperW:100, paperH:148, cut:true, offX:0, offY:0, maxCopies:4, lockOn:true, lockSec:60, safeV:3 },
   stock:{ on:false, paper:18, ink:54, paperFull:18, inkFull:54 },   // 남은 용지·잉크 (기기마다 따로)
-  qr:{ cloud:'', preset:'', base:'', print:'br', printMm:12 },
+  qr:{ cloud:'', preset:'', base:'', print:'br', printMm:10 },
   sync:{ code:'', ver:0, hash:'', at:0 },
   poses:[], poseOn:true, poseMode:'corner', poseAlpha:40,
 };
@@ -639,6 +639,7 @@ const DB = { db:null,
 function merge(base, over){ if (!over || typeof over !== 'object' || Array.isArray(over)) return over ?? base; const o = {...base}; for (const k of Object.keys(over)) o[k] = (base && typeof base[k] === 'object' && base[k] && !Array.isArray(base[k])) ? merge(base[k], over[k]) : over[k]; return o; }
 await DB.open();
 let S = merge(clone(DEFAULT_SETTINGS), await DB.get('settings'));
+if (S.qr.mig !== 2) { if (S.qr.printMm === 12) S.qr.printMm = 10; S.qr.mig = 2; }   // 11-29 c: 인쇄 QR 기본 12mm → 10mm
 S.phrases = String(S.phrases || '').replace(/🫶/g, '💞');   // 윈도우 10에는 이 그림 글자가 없어 네모로 보여요
 let FRAMES = (await DB.get('frames')) || defaultFrames();
 let USTK = (await DB.get('stickers')) || [];
@@ -1838,14 +1839,15 @@ const Sync = {
 };
 const dlBase = () => (S.qr.base || location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, ''));
 // QR 받기 주소는 짧게 만들어요 (인쇄 사진 구석의 작은 QR도 잘 찍히도록)
-const shortDl = (pid, vid) => dlBase() + 'dl.html#c=' + encodeURIComponent(S.qr.cloud) + '&p=' + encodeURIComponent(pid) + (vid ? '&v=1' : '');
+const DEF_CLOUD = 'xnwtjp3o';   // dl.html도 같은 값을 기본으로 써요 (QR 주소를 짧게)
+const shortDl = (pid, vid) => dlBase() + 'dl.html#' + (S.qr.cloud === DEF_CLOUD ? '' : 'c=' + encodeURIComponent(S.qr.cloud) + '&') + 'p=' + encodeURIComponent(pid) + (vid ? '&v=1' : '');
 // 인쇄할 사진 구석에 작은 QR을 얹어요. S.qr.print = 'br' 오른쪽 아래, 'bl', 'bc', 'tr', 'tl', '' 넣지 않기
 function qrOnCanvas(src, fr, text){
   const pos = S.qr.print; if (!pos || !text || !window.qrcode) return src;
-  const q = qrcode(0, 'M'); q.addData(text); q.make();
+  const q = qrcode(0, 'L'); q.addData(text); q.make();   // 인쇄용은 칸 수가 적은 L로 (같은 크기에서 점이 커져 더 잘 찍혀요)
   const n = q.getModuleCount(), quiet = 2, c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
   const x = c.getContext('2d'); x.drawImage(src, 0, 0);
-  const k = c.width / fr.Wmm, size = Math.round(Math.min(Math.max(S.qr.printMm || 12, 8), 30) * k), m = Math.round(2.5 * k), cell = size / (n + 2*quiet);
+  const k = c.width / fr.Wmm, size = Math.round(Math.min(Math.max(S.qr.printMm || 10, 8), 30) * k), m = Math.round(3 * k), cell = size / (n + 2*quiet);
   const X = Math.round(pos.includes('l') ? m : pos.includes('r') ? c.width - m - size : (c.width - size) / 2), Y = Math.round(pos[0] === 't' ? m : c.height - m - size);
   x.fillStyle = '#fff'; x.beginPath(); if (x.roundRect) x.roundRect(X, Y, size, size, cell * 1.5); else x.rect(X, Y, size, size); x.fill();
   x.fillStyle = '#000'; const at = i => Math.round((i + quiet) * cell);
@@ -1923,7 +1925,9 @@ function buildSheet(frameCv, fr){
   const P = S.print, R = 24;          // 용지 1mm = 24px (약 610dpi)
   const L = sheetLayout(fr), c = document.createElement('canvas'); c.width = Math.round(P.paperW*R); c.height = Math.round(P.paperH*R);
   const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-  const w = fr.Wmm*L.k*R, h = fr.Hmm*L.k*R;
+  // 테두리 없이 인쇄하면 프린터가 그림을 살짝 키워 위아래 2~3mm가 절취선 밖으로 나가요. 그만큼 줄여서 안쪽에 넣어요
+  const sv = Math.min(Math.max(P.safeV == null ? 3 : P.safeV, 0), 10), ks = Math.max(.8, (P.paperH - 2*sv) / P.paperH);
+  const w = fr.Wmm*L.k*R*ks, h = fr.Hmm*L.k*R*ks;
   const ox = (c.width - w*L.nx)/2 + P.offX*R, oy = (c.height - h*L.ny)/2 + P.offY*R;
   for (let i = 0; i < L.nx; i++) for (let j = 0; j < L.ny; j++) x.drawImage(frameCv, ox + i*w, oy + j*h, w, h);
   if (P.cut && L.n > 1) { x.strokeStyle = 'rgba(0,0,0,.45)'; x.lineWidth = 2; const t = 3*R;
@@ -1933,7 +1937,7 @@ function buildSheet(frameCv, fr){
 }
 /* 태블릿 앱(BoothApp) 안에서 열렸을 때: 프린터로 바로 인쇄, 기기에 저장 */
 const APP = window.BoothApp || null;
-const APP_VER = '11-29 b';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
+const APP_VER = '11-29 c';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
 const APK_URL = 'https://github.com/jihoon-0801/church-4cut/releases/download/app/church-4cut.apk';
 const boothCbs = {};
 window.__boothCb = (id, r) => { const f = boothCbs[id]; delete boothCbs[id]; if (f) f(r); };
@@ -2203,7 +2207,8 @@ SC.admin = {
       off.appendChild(num('좌우 위치 보정 (mm, + 오른쪽)', () => P.offX, v => P.offX = v, -10, 10, .5));
       off.appendChild(num('위아래 위치 보정 (mm, + 아래)', () => P.offY, v => P.offY = v, -10, 10, .5));
       p.appendChild(grp('위치 맞추기', '시험 인쇄해 보고 한쪽으로 치우치면 보정 값을 바꿔요.', off,
-        btn('시험 인쇄', async () => { const fr = FRAMES.find(f => f.enabled) || FRAMES[0]; await ensureImgs(fr); printFrame(qrOnCanvas(frameCanvas(fr, 2, {numbers:true}), fr, dlBase() + 'dl.html#c=test&p=sample0000000000000000&v=1'), fr, 1); }, 'btn dark')));
+        num('위아래 잘림 방지 여백 (mm) — 절취선에 프레임이 잘리면 늘려요', () => P.safeV == null ? 3 : P.safeV, v => P.safeV = v, 0, 10, .5),
+        btn('시험 인쇄', async () => { const fr = FRAMES.find(f => f.enabled) || FRAMES[0]; await ensureImgs(fr); printFrame(qrOnCanvas(frameCanvas(fr, 2, {numbers:true}), fr, dlBase() + 'dl.html#p=sample00000000000000&v=1'), fr, 1); }, 'btn dark')));
       if (APP) {
         const found = el('div', {class:'row'});
         p.appendChild(grp('프린터로 바로 인쇄 (태블릿 앱)',
@@ -2244,11 +2249,11 @@ SC.admin = {
       row.appendChild(btn('연결 시험', async () => { res.textContent = '올리는 중…'; try { const c = mk(60, 60, x => { x.fillStyle = '#ff5c8a'; x.fillRect(0, 0, 60, 60); }); const b = await new Promise(r => c.toBlob(r, 'image/png')); const u = await cloudUpload(b, 'image'); res.textContent = '잘 연결됐어요: ' + u; } catch(e) { res.textContent = '실패했어요: ' + e.message; } }, 'btn dark'));
       row.appendChild(res);
       { const fr = FRAMES.find(f => f.enabled) || FRAMES[0], prev = el('img', {alt:'QR이 들어간 인쇄 미리보기', style:'height:340px;width:auto;max-width:100%;object-fit:contain;align-self:flex-start;border:1px solid #ddd;border-radius:6px'});
-        const draw = async () => { if (!fr) return; await ensureImgs(fr); prev.src = qrOnCanvas(frameCanvas(fr, 1, {numbers:true}), fr, dlBase() + 'dl.html#c=test&p=sample0000000000000000&v=1').toDataURL('image/jpeg', .85); };
+        const draw = async () => { if (!fr) return; await ensureImgs(fr); prev.src = qrOnCanvas(frameCanvas(fr, 1, {numbers:true}), fr, dlBase() + 'dl.html#p=sample00000000000000&v=1').toDataURL('image/jpeg', .85); };
         const ps = el('select', {class:'f', 'aria-label':'인쇄 사진의 QR 위치'});
         [['br','오른쪽 아래 (추천)'],['bl','왼쪽 아래'],['bc','가운데 아래'],['tr','오른쪽 위'],['tl','왼쪽 위'],['','넣지 않기']].forEach(([v, n]) => { const o = el('option', {value:v}, n); if ((S.qr.print || '') === v) o.selected = true; ps.appendChild(o); });
         ps.addEventListener('change', () => { S.qr.print = ps.value; save(); draw(); });
-        const sz = rng('QR 크기', () => S.qr.printMm || 12, v => { S.qr.printMm = v; draw(); }, 10, 20, 1, v => v + 'mm');
+        const sz = rng('QR 크기', () => S.qr.printMm || 10, v => { S.qr.printMm = v; draw(); }, 9, 16, 1, v => v + 'mm');
         p.appendChild(grp('인쇄 사진에 QR 넣기', '인쇄되는 사진 구석에 작은 QR을 넣어요. 나중에 사진을 보고도 핸드폰으로 찍어서 사진과 영상을 받을 수 있어요. 프레임 글씨나 그림을 가리면 위치를 바꿔 주세요. (위 Cloudinary 값이 있어야 들어가요)', ps, sz, prev));
         draw(); }
       p.appendChild(el('div', {class:'help'}, '<b>Cloudinary 설정 방법</b><ol><li>cloudinary.com에서 무료로 가입해요.</li><li>대시보드 첫 화면의 <b>Cloud name</b>을 복사해요.</li><li>Settings → Upload → Upload presets에서 <b>Add upload preset</b>을 누르고 Signing mode를 <b>Unsigned</b>로 저장해요. 그 이름이 Upload preset이에요.</li><li>올라간 사진은 Cloudinary의 Media Library에서 모아 보거나 지울 수 있어요.</li></ol>QR 다운로드 페이지는 이 앱과 같은 곳에 있는 dl.html 파일이에요.'));

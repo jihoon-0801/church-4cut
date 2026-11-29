@@ -25,7 +25,7 @@ const safe = u => /^https:\/\/res\.cloudinary\.com\//.test(u || '') ? u : '';
 const attach = u => u.replace('/upload/', '/upload/fl_attachment/');
 let i = safe(q.get('i')), v = safe(q.get('v'));
 // 짧은 주소: #c=클라우드&p=사진번호&v=1 (인쇄 사진에 들어가는 작은 QR)
-const c = q.get('c') || '', p = q.get('p') || '', short = /^[a-z0-9_-]+$/i.test(c) && /^[a-z0-9_\/-]+$/i.test(p);
+const c = q.get('c') || 'xnwtjp3o', p = q.get('p') || '', short = !!p && /^[a-z0-9_-]+$/i.test(c) && /^[a-z0-9_\/-]+$/i.test(p);
 if (short) { i = `https://res.cloudinary.com/${c}/image/upload/${p}.jpg`; if (q.get('v') === '1') v = `https://res.cloudinary.com/${c}/video/upload/${p}_v.mp4`; }
 if (i) { document.getElementById('photo').hidden = false; document.getElementById('img').src = i; document.getElementById('imgDl').href = attach(i); }
 if (v) {
