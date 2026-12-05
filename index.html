@@ -1401,6 +1401,8 @@ function go(id){
   if (id === 'home') setTimeout(() => Sync.heal().then(h => S.sync.code ? Sync.pull().then(ch => ch || h) : h).then(ch => { if (ch && cur === 'home') go('home'); }), 1500);
 }
 $$('.back').forEach(b => b.addEventListener('click', () => go(b.dataset.to)));
+// 처음 화면에 가만히 있을 때도 30초마다 다른 기기에서 바뀐 게 있는지 받아요
+setInterval(() => { if (cur === 'home' && S.sync.code && !document.hidden && $('#pinModal').hidden) Sync.pull().then(ch => { if (ch && cur === 'home') go('home'); }); }, 30000);
 (function loop(){ tickId++; const s = SC[cur]; if (s && s.tick) { try { s.tick(); } catch(e) { console.error(e); } } requestAnimationFrame(loop); })();
 window.addEventListener('resize', () => { const s = SC[cur]; if (s && s.resize) s.resize(); });
 
@@ -1795,9 +1797,19 @@ const Sync = {
     if (!(S.qr.cloud && S.qr.preset)) { this.note('올리려면 QR 받기 탭에 Cloudinary 값이 있어야 해요'); return; }
     this.busy = true;
     try {
-      const str = JSON.stringify(this.shared()), h = await this.hash(str);
+      let str = JSON.stringify(this.shared()), h = await this.hash(str);
       if (!force && h === S.sync.hash) return;
       this.note('다른 기기와 맞추는 중이에요…');
+      // 다른 기기가 그사이 새로 올린 게 있으면, 거기 있는 프레임·스티커를 먼저 합쳐요 (덮어써서 없어지지 않게)
+      const n0 = await this.latest();
+      if (n0 > (S.sync.ver || 0)) {
+        const r = await fetch(this.url(n0), {cache:'no-store'}); if (!r.ok) throw new Error('받기 실패 ' + r.status);
+        const j = JSON.parse(await this.unpack(await r.blob())); await this.dropImages(j);
+        const add = (mine, theirs) => { const ids = new Set(mine.map(x => x && x.id)); return mine.concat((theirs || []).filter(x => x && x.id && !ids.has(x.id))); };
+        const nf = add(FRAMES, j.frames), ns = add(USTK, j.stickers);
+        if (nf.length !== FRAMES.length || ns.length !== USTK.length) { FRAMES = nf; USTK = ns; save(); buildStickers(); }
+        S.sync.ver = n0; str = JSON.stringify(this.shared()); h = await this.hash(str);
+      }
       const imgs = await this.liftImages(this.shared());
       const slim = JSON.stringify(this.shared(), (k, v) => typeof v === 'string' && imgs.has(v) ? 'c4img:' + imgs.get(v) : v);
       const n = (await this.latest()) + 1, blob = await this.pack(slim);
@@ -1937,7 +1949,7 @@ function buildSheet(frameCv, fr){
 }
 /* 태블릿 앱(BoothApp) 안에서 열렸을 때: 프린터로 바로 인쇄, 기기에 저장 */
 const APP = window.BoothApp || null;
-const APP_VER = '11-29 c';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
+const APP_VER = '12-06 a';   // 고칠 때마다 바꿔서 태블릿이 새 화면인지 확인해요
 const APK_URL = 'https://github.com/jihoon-0801/church-4cut/releases/download/app/church-4cut.apk';
 const boothCbs = {};
 window.__boothCb = (id, r) => { const f = boothCbs[id]; delete boothCbs[id]; if (f) f(r); };
